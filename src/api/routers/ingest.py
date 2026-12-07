@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.database import get_db_session
 from services.storage import MinioStorage
 from services.vector_store import VectorStore
+from services.cache import RedisCache
 from pipelines.chunking import PDFChunker
 from pipelines.embedding import EmbeddingGenerator
 from schemas.document import DocumentUploadResponse
@@ -18,6 +19,7 @@ router = APIRouter(prefix="/api/v1/documents", tags=["Document Ingestion"])
 # Khởi tạo các services đơn thể
 storage_service = MinioStorage()
 vector_store_service = VectorStore()
+cache_service = RedisCache()
 chunker_service = PDFChunker(chunk_size=150, overlap=30)
 embedder_service = EmbeddingGenerator(dimension=768)
 
@@ -70,6 +72,9 @@ async def upload_document(
         ]
 
         inserted_chunks = await vector_store_service.insert_chunks_batch(db, doc.id, chunks_data)
+
+        # 6. Vô hiệu hóa Redis Cache cũ để các truy vấn tiếp theo phản ánh tài liệu mới
+        await cache_service.invalidate_all()
 
         return DocumentUploadResponse(
             message="Tải lên và nạp dữ liệu tài liệu thành công!",

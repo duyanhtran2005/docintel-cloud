@@ -1,45 +1,44 @@
-# 🚀 DocIntel-Cloud: Enterprise Document Intelligence & Semantic Search Pipeline (RAG)
+# 🚀 DocIntel-Cloud: Enterprise Document Intelligence & Multi-Document RAG Pipeline
 
-> **A production-grade, end-to-end cloud-native pipeline architected for Data Engineers & AI Engineers**  
+> **A production-grade, end-to-end cloud-native RAG microservice architected for AI Engineers & Data Engineers**
 ---
 
 ## 🎯 1. Project Overview & Objectives
-DocIntel-Cloud is engineered to automate the ingestion, indexing, and semantic exploration of large-scale enterprise documents (financial statements, legal contracts, complex technical manuals):
-- **Automated Ingestion Pipeline**: Ingests raw PDFs, extracts text streams, and performs rigorous data sanitization (eliminating corrupted UTF-8 control bytes like `\x00`).
-- **Context-Preserving Chunking**: Implements a sliding window token-chunking strategy with configurable overlap to preserve sentence boundaries and semantic context.
-- **Vector Storage & HNSW Indexing**: Integrates PostgreSQL 16 with `pgvector`, utilizing **HNSW (Hierarchical Navigable Small World)** indexing for sub-5ms cosine similarity vector search.
-- **Context-Augmented QA (RAG)**: Synthesizes ground-truth answers using state-of-the-art LLMs with **precise citation tracing** to mitigate hallucinations.
-- **Context-Augmented QA (RAG)**: Synthesizes ground-truth answers using LLMs with **precise citation tracing** to mitigate hallucinations.
+DocIntel-Cloud automates the ingestion, semantic indexing, and multi-document question answering of enterprise PDF documents (research papers, financial reports, legal contracts, technical manuals):
+- **Automated Ingestion & Sanitization Pipeline**: Persists raw PDFs in S3-compatible object storage (MinIO), streams them in memory (`BytesIO`), and strips corrupted UTF-8 NUL/control bytes (`\x00`) before database insertion.
+- **Context-Preserving Chunking**: Implements a configurable sliding-window chunker with token/word overlap to preserve cross-boundary semantic context.
+- **Native 768D Embeddings & HNSW Vector Indexing**: Uses a lazy-loaded singleton `intfloat/multilingual-e5-base` (native 768-dim, English + Vietnamese) with multi-tier fallbacks (Ollama → Gemini → Mock), indexed in **PostgreSQL 16 + `pgvector`** via **HNSW (`m=16, ef_construction=64, vector_cosine_ops`)**.
+- **Async Redis Query Caching**: Caches semantic search and RAG QA responses with automatic namespace invalidation on new document uploads and graceful degradation if Redis is unavailable.
+- **Multi-Document Contextual QA (RAG)**: Synthesizes grounded comparative answers using **Google Gemini / Groq (Llama 3.1)** with **clickable source citations** and cosine relevance scores.
 
 ---
 
 ## 🏗️ 2. System Architecture
 
 ```text
-                                        [Client / User Application]
-                                                  │
-                                                  ▼ (HTTP REST / API)
-                                        ┌─────────────────────────────────────────────────────────────┐
-                                        │ FastAPI Serving Gateway (Central API Hub)                   │
-                                        │  - POST /upload: Document upload, async parsing & chunking  │
-                                        │  - POST /search: Cosine similarity vector search            │
-                                        │  - POST /qa/query: Context synthesis & citation tracing     │
-                                        └──────┬──────────────────────┬───────────────────────────────┘
-                                               │                      │
-                                               ▼                      ▼
-                                        ┌──────────────────┐   ┌───────────────────────────────┐
-                                        │ MinIO Storage    │   │ PostgreSQL 16 + pgvector      │
-                                        │ (S3 Simulation)  │   │ (Relational + Vector DB)      │
-                                        │ - Raw PDF store  │   │ - Tables: documents & chunks  │
-                                        │ - Bucket:        │   │ - HNSW Index (Cosine Ops)     │
-                                        │   `documents`    │   └───────────────────────────────┘
-                                        └──────────────────┘                  ▲
-                                                                              │ (Dense Embeddings)
-                                                               ┌──────────────┴────────────────┐
-                                                               │ Embedding & LLM Engine        │
-                                                               │ - SentenceTransformers (Local)│
-                                                               │ - Google Gemini API / Groq    │
-                                                               └───────────────────────────────┘
+                                 [Web Dashboard / API Clients]
+                                               │
+                                               ▼ (HTTP REST / JSON)
+                        ┌──────────────────────────────────────────────────────┐
+                        │   FastAPI Async Gateway (Uvicorn + Pydantic v2)      │
+                        │   - POST /api/v1/documents/upload  (Ingest & Index)  │
+                        │   - POST /api/v1/documents/search  (Vector Search)   │
+                        │   - POST /api/v1/qa/query          (Multi-Doc RAG)   │
+                        └──────┬───────────────────┬──────────────────┬────────┘
+                               │                   │                  │
+                               ▼                   ▼                  ▼
+                     ┌──────────────────┐  ┌───────────────┐  ┌──────────────────────────┐
+                     │  MinIO Storage   │  │  Redis Cache  │  │ PostgreSQL 16 + pgvector │
+                     │ (S3-Compatible)  │  │ (Async TTL +  │  │ - documents / chunks     │
+                     │ - Raw PDF binary │  │  Invalidation)│  │ - HNSW Cosine Index      │
+                     └──────────────────┘  └───────────────┘  └──────────────────────────┘
+                                                                          ▲
+                                                                          │ (768D Vectors)
+                                                              ┌───────────┴──────────────┐
+                                                              │ Embedding & LLM Engine   │
+                                                              │ - multilingual-e5-base   │
+                                                              │ - Gemini Flash / Groq    │
+                                                              └──────────────────────────┘
 ```
 
 ---
@@ -48,134 +47,124 @@ DocIntel-Cloud is engineered to automate the ingestion, indexing, and semantic e
 
 | Component | Technology | Rationale & Architectural Decisions |
 |---|---|---|
-| **API Framework** | FastAPI (Python 3.11, AsyncIO, Pydantic v2) | High-throughput asynchronous runtime optimized for I/O-bound operations. |
-| **Object Storage** | MinIO Container | S3-compatible API (`boto3` ready) ensuring zero-code migration to AWS S3. |
-| **Database & Vector Store** | PostgreSQL 16 + `pgvector` (HNSW Index) | Unified relational and vector database with sub-5ms cosine retrieval. |
-| **Embedding Engine** | `sentence-transformers` | 100% offlines. |
-| **LLM RAG Engine** | Groq Cloud (Llama 3.1) / Gemini Flash | Ultra-fast context synthesis (>500 tokens/sec) with citation tracing. |
-| **Containerization** | Docker & Multi-Stage Dockerfile | Minimal production footprint (~300MB) executing as non-root `appuser`. |
-| **CI/CD Pipeline** | GitHub Actions & GHCR | Automated linting, pytest suites, and automated container image publishing. |
+| **API Framework** | FastAPI (Python 3.11, AsyncIO, Pydantic v2) | Asynchronous runtime optimized for I/O-bound database, object storage, and LLM calls. |
+| **Object Storage** | MinIO (`boto3` S3 API) | S3-compatible binary storage with in-memory `BytesIO` streaming for zero-code AWS S3 migration. |
+| **Database & Vector Store** | PostgreSQL 16 + `pgvector` (HNSW Index) | Unified relational & vector store via SQLAlchemy 2.0 + `asyncpg` connection pooling. |
+| **Caching Layer** | Redis (`redis.asyncio`) | SHA-256 keyed JSON caching for Search & QA with automatic invalidation on document ingestion. |
+| **Embedding Engine** | `sentence-transformers` (`intfloat/multilingual-e5-base`) | Native 768-dim bilingual (EN/VI) offline CPU inference with lazy singleton loading & E5 query/passage prefixes. |
+| **LLM RAG Engine** | Google Gemini 1.5 Flash / Groq (Llama 3.1) | Multi-provider resilient fallback chain with low-temperature grounded synthesis and source citation tracing. |
+| **Containerization** | Docker (Multi-Stage) & Docker Compose | Lean `python:3.11-slim` production runtime executing as non-root `appuser` (UID 1000). |
+| **CI/CD Pipeline** | GitHub Actions & GHCR | Automated Ruff linting, Pytest suites against live `pgvector`, Redis & MinIO, and GHCR image publishing. |
 
 ---
 
 ## ⚡ 4. Quick Start Guide (Local Setup)
 
-### Step 1: Spin Up Infrastructure Containers
-Run Docker Compose in the root project directory:
+### Step 1: Configure Environment Variables
 ```bash
-docker compose up -d
-```
-This initializes the underlying services in the background:
-* **MinIO Console**: `http://localhost:9001` (Credentials: `minioadmin` / `minioadmin`)
-* **PostgreSQL (pgvector)**: Port `5432` (DB: `docintel`, User: `postgres`, Password: `postgrespassword`)
-* **Redis Cache**: Port `6379`
-
-### Step 2: Install Python Dependencies
-```bash
-pip install -r requirements.txt
-```
-
-### Step 3: Configure Environment Variables
-Copy the template configuration into your active `.env`:
-```bash
-# Windows (CMD / PowerShell):
+# Windows (PowerShell / CMD):
 copy .env.example .env
 
 # Linux / macOS:
 cp .env.example .env
 ```
-Open `.env` and fill in your LLM API Key (`GEMINI_API_KEY` or `GROQ_API_KEY`).
+Open `.env` and fill in your `GEMINI_API_KEY` or `GROQ_API_KEY`.
 
-### Step 4: Launch FastAPI Application Gateway
-* **PowerShell**:
-  ```powershell
-  $env:PYTHONPATH="src"
-  python -m uvicorn src.api.main:app --reload --port 8000
-  ```
-* **Linux / macOS**:
-  ```bash
-  PYTHONPATH=src python -m uvicorn src.api.main:app --reload --port 8000
-  ```
+### Step 2: Spin Up Infrastructure Containers
+```bash
+docker compose up -d --build
+```
+Services started:
+* **FastAPI Gateway & Web UI**: `http://localhost:8000` (Swagger Docs: `http://localhost:8000/docs`)
+* **MinIO Console**: `http://localhost:9001` (`minioadmin` / `minioadmin`)
+* **PostgreSQL (`pgvector`)**: Port `5432` (`docintel`)
+* **Redis Cache**: Port `6379`
+
+*(Alternatively, to run FastAPI locally outside Docker with hot-reload:)*
+```powershell
+pip install -r requirements.txt
+$env:PYTHONPATH="src"
+python -m uvicorn src.api.main:app --reload --port 8000
+```
 
 ---
 
 ## 📡 5. API Reference & Usage
 
-Interactive OpenAPI documentation is live at **`http://localhost:8000/docs`**. You can also interact via `curl`:
+Interactive OpenAPI documentation is live at **`http://localhost:8000/docs`**.
 
 ### 1. Ingest Document (`POST /api/v1/documents/upload`)
-Upload a PDF document. The pipeline automatically persists the binary to MinIO, chunks the text, and stores vector embeddings in PostgreSQL:
 ```bash
 curl -X POST "http://localhost:8000/api/v1/documents/upload" \
   -F "file=@path/to/your/document.pdf"
 ```
 
 ### 2. Semantic Search (`POST /api/v1/documents/search`)
-Query top-K semantically relevant chunks based on cosine distance:
 ```bash
 curl -X POST "http://localhost:8000/api/v1/documents/search" \
   -H "Content-Type: application/json" \
-  -d '{"query": "model architecture and benchmark results", "top_k": 3}'
+  -d '{"query": "model architecture and benchmark results", "top_k": 5}'
 ```
 
 ### 3. Contextual RAG QA (`POST /api/v1/qa/query`)
-Submit natural language questions. The engine retrieves relevant context and prompts the LLM to synthesize a cited answer:
 ```bash
 curl -X POST "http://localhost:8000/api/v1/qa/query" \
   -H "Content-Type: application/json" \
-  -d '{"question": "What are the primary advantages of this architecture?", "top_k": 3}'
+  -d '{"question": "So sánh kiến trúc và hiệu năng của các mô hình trong tài liệu?", "top_k": 8}'
 ```
 
 ---
 
-## 🧪 6. Automated Testing
+## 📊 6. Performance Benchmarking
 
-The repository maintains an automated test suite executed via `pytest`:
+Run the built-in benchmark script after uploading sample PDFs to measure **Cold Search** (Embedding + `pgvector` HNSW) vs. **Warm Search** (Redis Cache Hit):
 ```bash
+python scripts/benchmark.py
+```
+The script automatically outputs a Markdown summary table (Avg, P50, P95, P99 latency, Throughput, and Redis speedup factor). Measured locally on Docker Desktop (CPU-only `intfloat/multilingual-e5-base`, 20 sequential requests per scenario, 100% success rate):
+
+| Scenario | Avg Latency | P50 | P95 | P99 | Throughput |
+|---|---:|---:|---:|---:|---:|
+| **Cold Search (Embedding + pgvector HNSW)** | 70.23 ms | 61.23 ms | 136.12 ms | 136.55 ms | 14.24 req/s |
+| **Warm Search (Redis Cache Hit)** | 12.37 ms | 8.73 ms | 28.46 ms | 28.54 ms | 80.82 req/s |
+
+> ⚡ **Result:** Async Redis caching achieved a **5.7x speedup** (**82.4% average latency reduction**, increasing throughput from **14.24** to **80.82 req/s**).
+
+---
+
+## 🧪 7. Automated Testing
+
+Run the full unit & integration test suite via `pytest`:
+```powershell
+$env:PYTHONPATH="src"
 pytest -v
 ```
 Test coverage verifies:
-* Sliding window token chunking with overlap boundaries.
-* Data sanitization against corrupted UTF-8 NUL bytes (`\x00`).
-* Health check and root gateway endpoint integration.
+* Sliding-window chunking with configurable overlap boundaries (`tests/test_chunking.py`).
+* UTF-8 NUL (`\x00`) and ASCII control-byte sanitization (`tests/test_chunking.py`).
+* Redis cache key determinism, namespace isolation, and graceful degradation (`tests/test_cache.py`).
+* Multi-document RAG citation prompt formatting & E5 query/passage prefixing (`tests/test_llm_prompt.py`).
+* FastAPI root content negotiation and health check endpoints (`tests/test_api.py`).
 
 ---
 
-## 🚀 7. Release Notes & Changelog
+## 🚀 8. Release Notes & Changelog
+
+### 🌟 [v2.1.0] - Performance & Production Hardening
+- Integrated **Async Redis Caching** (`src/services/cache.py`) for `/search` and `/qa/query` with automatic cache invalidation on PDF upload and graceful degradation.
+- Upgraded local embedding engine to native 768-dim **`intfloat/multilingual-e5-base`** (EN/VI) with lazy-loaded shared singleton architecture and E5 `query:` / `passage:` prefixes.
+- Enhanced `scripts/benchmark.py` to compare Cold (`pgvector` HNSW) vs. Warm (Redis Cache Hit) latency and throughput.
+- Expanded `pytest` suite (`test_cache.py`, `test_llm_prompt.py`) and added Redis service to GitHub Actions CI.
 
 ### 🌟 [v2.0.0] - Multi-Document RAG Pro Edition
-- **Multi-Document Comparative RAG**:
-  - Enhanced context window retrieval supporting comparative analysis across multiple heterogeneous PDF sources (e.g., DeepSeek-V3.2 vs. Mixtral 8x7B benchmark).
-  - Configurable dynamic Top-K chunk retrieval slider (3 to 25 chunks) directly in the UI and API.
-  - Fine-tuned system prompts for comprehensive comparative tabular analysis and synthesis.
-- **Modern Full-Featured Web UI**:
-  - Interactive Dark Mode web dashboard with drag-and-drop PDF ingestion.
-  - In-browser markdown table rendering powered by Marked.js.
-  - Interactive Source Citations modal: inspect full-text chunks, cosine relevance scores, and document origin with a single click.
-- **Storage & Ingestion Optimization**:
-  - UTF-8 NUL byte (`\x00`) stripping & data sanitization for robust PDF mathematical equation indexing.
-  - MinIO S3-compatible persistent object storage integration.
-  - Smart HTTP Accept header content negotiation: serves Web UI for browsers while preserving JSON response for automated test suites.
-- **Enterprise CI/CD**:
-  - Automated GitHub Actions matrix testing with PostgreSQL 16 `pgvector` & MinIO services.
-  - Multi-stage Docker container build with non-root security compliance (`appuser`).
-
----
+- Multi-Document Comparative RAG with dynamic Top-K slider (3–25 chunks) and Markdown table synthesis.
+- Interactive Dark Mode Web UI with drag-and-drop PDF upload and clickable source citation modal.
+- UTF-8 NUL byte (`\x00`) stripping, MinIO S3-compatible storage, and multi-stage non-root Docker + GHCR CI/CD.
 
 ### 📦 [v1.0.0] - Initial Enterprise Pipeline Release
 - Core end-to-end RAG architecture with FastAPI, PostgreSQL `pgvector` HNSW cosine indexing, and MinIO storage.
-- Sliding window chunking algorithm preserving semantic sentence boundaries.
-- Contextual QA endpoint with citation referencing.
 
 ---
 
-## ⚖️ 8. License
+## ⚖️ 9. License
 Distributed under the **MIT License**. See `LICENSE` for details.
-
----
-
-## ⭐ Show Your Support
-
-If you find **DocIntel-Cloud** useful for your research, learning, or production initiatives, please consider starring **(⭐)** this repository on GitHub!
-
-Thank you for your support! 🚀
